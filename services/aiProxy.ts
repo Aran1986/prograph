@@ -48,6 +48,20 @@ const stripCodeFences = (raw: string): string => {
     .trim();
 };
 
+const safeJsonParse = <T>(raw: string | undefined, fallback: T, lang: Language = "fa"): T => {
+  const cleaned = stripCodeFences(raw || "");
+  if (!cleaned) return fallback;
+  try {
+    return JSON.parse(cleaned) as T;
+  } catch {
+    throw new Error(
+      lang === "fa"
+        ? "پاسخ دریافتی از هوش مصنوعی در قالب JSON معتبر نبود؛ لطفاً دوباره تلاش کنید."
+        : "The AI response was not valid JSON. Please try again."
+    );
+  }
+};
+
 const getFileParts = (files: any[]) => {
   const parts: any[] = [];
   let descriptions = "";
@@ -55,16 +69,16 @@ const getFileParts = (files: any[]) => {
 
   if (files && files.length > 0) {
     files.forEach((file, index) => {
-      if (file.type?.startsWith("image/")) {
-        const base64Data = file.content.includes(",") ? file.content.split(",")[1] : file.content;
-        if (base64Data) {
+      if (/^image\/(png|jpeg|jpg|gif|webp|bmp)$/i.test(file.type || "")) {
+        const base64Data = typeof file.content === "string" && file.content.includes(",") ? file.content.split(",")[1] : file.content;
+        if (base64Data && typeof base64Data === "string") {
           parts.push({
             inlineData: {
               mimeType: file.type,
               data: base64Data
             }
           });
-          descriptions += `Image #${index + 1} ID: "${file.id}" (Filename: ${file.name})\n`;
+          descriptions += `Image #${index + 1} ID: "${String(file.id || "")}" (Filename: ${String(file.name || "")})\n`;
         }
       } else if (file.type?.startsWith("text/") || file.name?.match(/\.(txt|md|json|js|ts|tsx|jsx|py|css|html|csv)$/i)) {
         const textContent = decodeFileContent(file.content);
@@ -462,7 +476,7 @@ ${fileContext}`;
     }
   });
 
-  return JSON.parse(response.text || '{"nodes":[],"edges":[]}');
+  return safeJsonParse<{ nodes: any[]; edges: any[] }>(response.text, { nodes: [], edges: [] }, lang);
 };
 
 export const getBrainstormSuggestions = async (
@@ -483,8 +497,8 @@ USER FEEDBACK / FOCUS: ${feedback || "(General improvement)"}
 
 For each suggestion:
 - type "add_node": provide data.label, data.summary, data.fullContent, data.color
-- type "add_edge": provide data.fromLabel (existing node label), data.toLabel (existing node label), data.label, data.summary
-- type "modify_content": provide data.nodeLabel (existing node label), data.newFullContent`;
+- type "add_edge": provide data.fromId (or data.fromLabel), data.toId (or data.toLabel), data.label, data.summary
+- type "modify_content": provide data.nodeId (exact ID from [ID=...]) and data.nodeLabel, plus data.newFullContent`;
 
   const response = await ai.models.generateContent({
     model: reasoningModel,
@@ -503,6 +517,9 @@ For each suggestion:
             data: {
               type: Type.OBJECT,
               properties: {
+                nodeId: { type: Type.STRING },
+                fromId: { type: Type.STRING },
+                toId: { type: Type.STRING },
                 label: { type: Type.STRING },
                 summary: { type: Type.STRING },
                 fullContent: { type: Type.STRING },
@@ -520,7 +537,7 @@ For each suggestion:
     }
   });
 
-  return JSON.parse(response.text || "[]");
+  return safeJsonParse<AISuggestion[]>(response.text, [], lang);
 };
 
 export const autoCompleteProject = async (
@@ -597,5 +614,5 @@ Return:
     }
   });
 
-  return JSON.parse(response.text || '{"modifiedNodes":[],"newNodes":[],"newEdges":[]}');
+  return safeJsonParse(response.text, { modifiedNodes: [], newNodes: [], newEdges: [] }, lang);
 };

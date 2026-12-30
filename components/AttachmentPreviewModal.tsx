@@ -2,6 +2,7 @@ import React, { useMemo } from 'react';
 import { Download, FileText, Image as ImageIcon, X } from 'lucide-react';
 import { AttachedFile, Language } from '../types';
 import { translations, getDir } from '../utils/translations';
+import { isSafeImageSrc } from '../utils/sanitizeHtml';
 
 interface AttachmentPreviewModalProps {
   file: AttachedFile | null;
@@ -51,6 +52,9 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({ 
 
   const t = translations[lang];
   const dir = getDir(lang);
+  const safeContentUrl = /^data:/i.test(file.content) || /^https:\/\//i.test(file.content) ? file.content : '#';
+  const safeImageUrl = isSafeImageSrc(file.content) ? file.content : '';
+  const safePdfUrl = /^data:application\/pdf/i.test(file.content) ? file.content : '';
 
   return (
     <div className="fixed inset-0 z-[155] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4" dir={dir}>
@@ -70,15 +74,15 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({ 
         </div>
 
         <div className="flex-1 overflow-auto p-4 bg-slate-50 flex items-center justify-center">
-          {isImage ? (
+          {isImage && safeImageUrl ? (
             <img
-              src={file.content}
+              src={safeImageUrl}
               alt={file.name}
               className="max-w-full max-h-[65vh] rounded-lg shadow border border-slate-200 object-contain bg-white"
             />
-          ) : isPdf ? (
+          ) : isPdf && safePdfUrl ? (
             <iframe
-              src={file.content}
+              src={safePdfUrl}
               title={file.name}
               className="w-full h-[62vh] rounded-lg border border-slate-200 bg-white"
             />
@@ -103,8 +107,9 @@ export const AttachmentPreviewModal: React.FC<AttachmentPreviewModalProps> = ({ 
           <span className="text-xs text-slate-500 truncate">{t.previewFile}</span>
           <div className="flex items-center gap-2">
             <a
-              href={file.content}
+              href={safeContentUrl}
               download={file.name}
+              rel="noopener noreferrer"
               className="bg-blue-600 hover:bg-blue-700 text-white px-3.5 py-2 rounded-lg text-xs font-semibold flex items-center gap-1.5 transition-colors"
             >
               <Download size={14} />

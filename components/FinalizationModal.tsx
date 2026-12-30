@@ -4,6 +4,7 @@ import { translations, getDir } from '../utils/translations';
 import { Language, AIMode, GraphNodeData, GraphEdgeData } from '../types';
 import { generateFinalProjectArtifact } from '../services/ai';
 import { generateMarkdownDocument, generateMermaidDiagram } from '../utils/graphExport';
+import { escapeHtml, sanitizeHtml } from '../utils/sanitizeHtml';
 
 interface FinalizationModalProps {
   isOpen: boolean;
@@ -48,20 +49,21 @@ export const FinalizationModal: React.FC<FinalizationModalProps> = ({
     setStep('result');
     setTimeout(() => {
       let content = `<div dir="${getDir(lang)}">`;
-      content += `<h1 style="text-align:center; margin-bottom: 20px;">${t.finalizeTitle} (${t.modes[aiMode]})</h1>`;
+      content += `<h1 style="text-align:center; margin-bottom: 20px;">${escapeHtml(t.finalizeTitle)} (${escapeHtml(t.modes[aiMode])})</h1>`;
 
       nodes.forEach((node) => {
+        const safeColor = /^#[0-9a-f]{3,8}$/i.test(node.color) || /^hsl\(/i.test(node.color) ? node.color : '#2563eb';
         content += `<div style="border-bottom: 1px solid #eee; padding: 20px 0; margin-bottom: 20px;">`;
-        content += `<h2 style="color: ${node.color};">${node.label}</h2>`;
-        content += `<p><strong>${t.summary}:</strong> ${node.summary}</p>`;
+        content += `<h2 style="color: ${safeColor};">${escapeHtml(node.label)}</h2>`;
+        content += `<p><strong>${escapeHtml(t.summary)}:</strong> ${escapeHtml(node.summary)}</p>`;
         if (node.fullContent) {
-          content += `<div style="margin-top: 10px;">${node.fullContent}</div>`;
+          content += `<div style="margin-top: 10px;">${sanitizeHtml(node.fullContent)}</div>`;
         }
         content += `</div>`;
       });
       content += `</div>`;
 
-      setResult(content);
+      setResult(sanitizeHtml(content));
       setIsLoading(false);
     }, 300);
   };
@@ -71,7 +73,7 @@ export const FinalizationModal: React.FC<FinalizationModalProps> = ({
     setStep('result');
     try {
       const aiContent = await generateFinalProjectArtifact(nodes, edges, aiMode, lang);
-      setResult(aiContent);
+      setResult(sanitizeHtml(aiContent));
     } catch (err: any) {
       onNotify(err?.message || 'Failed to generate final project output', 'error');
       setStep('selection');
@@ -102,7 +104,8 @@ export const FinalizationModal: React.FC<FinalizationModalProps> = ({
   };
 
   const downloadHtml = () => {
-    const doc = `<!DOCTYPE html><html lang="${lang}" dir="${getDir(lang)}"><head><meta charset="UTF-8"><title>${t.finalizeTitle}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;line-height:1.7;color:#1e293b;}</style></head><body>${result}</body></html>`;
+    const safeResult = sanitizeHtml(result);
+    const doc = `<!DOCTYPE html><html lang="${lang}" dir="${getDir(lang)}"><head><meta charset="UTF-8"><title>${escapeHtml(t.finalizeTitle)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;line-height:1.7;color:#1e293b;}</style></head><body>${safeResult}</body></html>`;
     const blob = new Blob([doc], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -114,6 +117,7 @@ export const FinalizationModal: React.FC<FinalizationModalProps> = ({
 
   const printDocument = () => {
     const iframe = document.createElement('iframe');
+    iframe.setAttribute('sandbox', 'allow-same-origin allow-modals');
     iframe.style.position = 'fixed';
     iframe.style.right = '0';
     iframe.style.bottom = '0';
@@ -128,8 +132,9 @@ export const FinalizationModal: React.FC<FinalizationModalProps> = ({
       return;
     }
 
+    const safeResult = sanitizeHtml(result);
     doc.open();
-    doc.write(`<!DOCTYPE html><html lang="${lang}" dir="${getDir(lang)}"><head><meta charset="UTF-8"><title>${t.finalizeTitle}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:850px;margin:24px auto;padding:0 20px;line-height:1.7;color:#0f172a;}h1,h2,h3{color:#0f172a;}img{max-width:100%;height:auto;}</style></head><body>${result}</body></html>`);
+    doc.write(`<!DOCTYPE html><html lang="${lang}" dir="${getDir(lang)}"><head><meta charset="UTF-8"><title>${escapeHtml(t.finalizeTitle)}</title><style>body{font-family:system-ui,-apple-system,sans-serif;max-width:850px;margin:24px auto;padding:0 20px;line-height:1.7;color:#0f172a;}h1,h2,h3{color:#0f172a;}img{max-width:100%;height:auto;}</style></head><body>${safeResult}</body></html>`);
     doc.close();
 
     window.setTimeout(() => {
@@ -273,7 +278,7 @@ export const FinalizationModal: React.FC<FinalizationModalProps> = ({
                     </button>
                   </div>
                   <div className="flex-1 overflow-y-auto p-8 bg-white">
-                    <div className="prose max-w-none" dangerouslySetInnerHTML={{ __html: result }} />
+                    <div className="prose max-w-none" dangerouslySetInnerHTML={{ __html: sanitizeHtml(result) }} />
                   </div>
                 </>
               )}

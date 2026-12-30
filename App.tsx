@@ -17,11 +17,13 @@ import {
   ProjectWorkspace,
   CameraBookmark,
   NodeShape,
-  EdgeDirection
+  EdgeDirection,
+  ChatMessage
 } from './types';
 import { generateCakePresentation, generateSmartGuide, generateModeContent } from './services/ai';
 import { getDir, translations } from './utils/translations';
-import { alignSelectedNodes, AlignMode, computeForceDirectedLayout, computeRadialLayout } from './utils/graphLayout';
+import { alignSelectedNodes, AlignMode, computeForceDirectedLayout, computeRadialLayout, computeTagClusterLayout } from './utils/graphLayout';
+import { escapeHtml, isSafeImageSrc } from './utils/sanitizeHtml';
 import { LEGACY_STORAGE_KEY, loadWorkspaceState, saveWorkspaceState } from './utils/workspaceStorage';
 import { computeDegreeScaledSizes } from './utils/graphAnalytics';
 import { GraphMinimap } from './components/GraphMinimap';
@@ -29,6 +31,27 @@ import { WalkthroughBar } from './components/WalkthroughBar';
 import { CanvasContextMenu, CanvasContextMenuState } from './components/CanvasContextMenu';
 import { TagZones3D } from './components/TagZones3D';
 import { buildTemplateGraph, StarterTemplateId } from './utils/starterTemplates';
+
+const MAX_HISTORY_ENTRIES = 50;
+
+const cloneNodeLight = (n: GraphNodeData): GraphNodeData => ({
+  ...n,
+  position: [n.position[0], n.position[1], n.position[2]],
+  tags: n.tags ? [...n.tags] : undefined,
+  files: n.files ? [...n.files] : []
+});
+
+const cloneEdgeLight = (e: GraphEdgeData): GraphEdgeData => ({
+  ...e,
+  files: e.files ? [...e.files] : []
+});
+
+const cloneSnapshot = (nodes: GraphNodeData[], edges: GraphEdgeData[]) => ({
+  nodes: nodes.map(cloneNodeLight),
+  edges: edges.map(cloneEdgeLight)
+});
+
+const escapeRegExp = (str: string) => str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 const _groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 const _groundRaycaster = new THREE.Raycaster();
@@ -309,6 +332,8 @@ const App: React.FC = () => {
   });
   const [isZenMode, setIsZenMode] = useState(false);
   const [showTagZones, setShowTagZones] = useState(true);
+  const [showEdgeLabels, setShowEdgeLabels] = useState(true);
+  const [chatByItem, setChatByItem] = useState<Record<string, ChatMessage[]>>({});
   const [copiedStyle, setCopiedStyle] = useState<
     | { type: 'node'; color: string; size: number; shape?: NodeShape }
     | { type: 'edge'; color: string; size: number; direction?: EdgeDirection }
@@ -380,7 +405,7 @@ const App: React.FC = () => {
 
   // --- History Management ---
   const saveHistory = useCallback(() => {
-    setHistory((prev) => [...prev, { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) }]);
+    setHistory((prev) => [...prev.slice(-(MAX_HISTORY_ENTRIES - 1)), cloneSnapshot(nodes, edges)]);
     setFuture([]);
   }, [nodes, edges]);
 
@@ -389,7 +414,7 @@ const App: React.FC = () => {
     const previous = history[history.length - 1];
     const newHistory = history.slice(0, -1);
 
-    setFuture((prev) => [...prev, { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) }]);
+    setFuture((prev) => [...prev.slice(-(MAX_HISTORY_ENTRIES - 1)), cloneSnapshot(nodes, edges)]);
     setNodes(previous.nodes);
     setEdges(previous.edges);
     setHistory(newHistory);
@@ -400,7 +425,7 @@ const App: React.FC = () => {
     const next = future[future.length - 1];
     const newFuture = future.slice(0, -1);
 
-    setHistory((prev) => [...prev, { nodes: JSON.parse(JSON.stringify(nodes)), edges: JSON.parse(JSON.stringify(edges)) }]);
+    setHistory((prev) => [...prev.slice(-(MAX_HISTORY_ENTRIES - 1)), cloneSnapshot(nodes, edges)]);
     setNodes(next.nodes);
     setEdges(next.edges);
     setFuture(newFuture);
@@ -429,6 +454,7 @@ const App: React.FC = () => {
         setEdges(active.edges || []);
         setArchitectDefs(active.architectDefs || { nodeDefinition: '', edgeDefinition: '', projectGoals: '' });
         setCameraBookmarks(active.cameraBookmarks || []);
+        setChatByItem(active.chatHistory || {});
         setIsWorkspaceLoaded(true);
         return;
       }
@@ -456,7 +482,8 @@ const App: React.FC = () => {
         nodes: initialNodes,
         edges: initialEdges,
         architectDefs: initialDefs,
-        cameraBookmarks: []
+        cameraBookmarks: [],
+        chatHistory: {}
       };
 
       setProjects([firstProject]);
@@ -465,6 +492,7 @@ const App: React.FC = () => {
       setEdges(initialEdges);
       setArchitectDefs(initialDefs);
       setCameraBookmarks([]);
+      setChatByItem({});
       if (initialNodes[0]) {
         setAppState((prev) => ({ ...prev, selectedIds: [initialNodes[0].id], activeType: 'node', mode: 'select' }));
       }
@@ -483,7 +511,7 @@ const App: React.FC = () => {
       setProjects((prev) => {
         const updated = prev.map((p) =>
           p.id === activeProjectId
-            ? { ...p, nodes, edges, architectDefs, cameraBookmarks, updatedAt: Date.now() }
+            ? { ...p, nodes, edges, architectDefs, cameraBookmarks, chatHistory: chatByItem, updatedAt: Date.now() }
             : p
         );
         saveWorkspaceState(activeProjectId, updated).then((res) => {
@@ -496,7 +524,7 @@ const App: React.FC = () => {
     }, 400);
 
     return () => window.clearTimeout(timer);
-  }, [nodes, edges, architectDefs, cameraBookmarks, activeProjectId, isWorkspaceLoaded, appState.appLanguage, showToast]);
+  }, [nodes, edges, architectDefs, cameraBookmarks, chatByItem, activeProjectId, isWorkspaceLoaded, appState.appLanguage, showToast]);
 
   useEffect(() => {
     document.documentElement.dir = getDir(appState.appLanguage);
@@ -513,6 +541,7 @@ const App: React.FC = () => {
       setEdges(target.edges || []);
       setArchitectDefs(target.architectDefs || { nodeDefinition: '', edgeDefinition: '', projectGoals: '' });
       setCameraBookmarks(target.cameraBookmarks || []);
+      setChatByItem(target.chatHistory || {});
       setHistory([]);
       setFuture([]);
       setActivePathHighlight(null);
@@ -533,7 +562,8 @@ const App: React.FC = () => {
         nodes: built.nodes,
         edges: built.edges,
         architectDefs: built.architectDefs,
-        cameraBookmarks: []
+        cameraBookmarks: [],
+        chatHistory: {}
       };
       setProjects((prev) => {
         const next = [newProject, ...prev];
@@ -545,6 +575,7 @@ const App: React.FC = () => {
       setEdges(built.edges);
       setArchitectDefs(built.architectDefs);
       setCameraBookmarks([]);
+      setChatByItem({});
       setHistory([]);
       setFuture([]);
       setActivePathHighlight(null);
@@ -581,6 +612,7 @@ const App: React.FC = () => {
           setEdges(fallback.edges || []);
           setArchitectDefs(fallback.architectDefs || { nodeDefinition: '', edgeDefinition: '', projectGoals: '' });
           setCameraBookmarks(fallback.cameraBookmarks || []);
+          setChatByItem(fallback.chatHistory || {});
           setHistory([]);
           setFuture([]);
           setActivePathHighlight(null);
@@ -691,7 +723,7 @@ const App: React.FC = () => {
     if (selectedNodes.length === 0) return;
     saveHistory();
     const copies: GraphNodeData[] = selectedNodes.map((n) => ({
-      ...JSON.parse(JSON.stringify(n)),
+      ...cloneNodeLight(n),
       id: crypto.randomUUID(),
       label: `${n.label} (Copy)`,
       position: [n.position[0] + 1.8, n.position[1], n.position[2] + 1.8] as [number, number, number]
@@ -813,12 +845,60 @@ const App: React.FC = () => {
 
   // Auto-Layout actions
   const handleAutoLayout = useCallback(
-    (kind: 'force' | 'radial') => {
+    (kind: 'force' | 'radial' | 'cluster') => {
       saveHistory();
-      setNodes((prev) => (kind === 'force' ? computeForceDirectedLayout(prev, edges) : computeRadialLayout(prev)));
+      setNodes((prev) => {
+        if (kind === 'force') return computeForceDirectedLayout(prev, edges);
+        if (kind === 'cluster') return computeTagClusterLayout(prev);
+        return computeRadialLayout(prev);
+      });
       setFocusRequest({ id: Date.now(), position: [0, 12, 22], lookAt: [0, 0, 0] });
     },
     [edges, saveHistory]
+  );
+
+  const handleFindReplace = useCallback(
+    (findText: string, replaceText: string, options: { caseSensitive: boolean; inNodes: boolean; inEdges: boolean }) => {
+      if (!findText) return 0;
+      const flags = options.caseSensitive ? 'g' : 'gi';
+      const regex = new RegExp(escapeRegExp(findText), flags);
+      let totalReplaced = 0;
+
+      const replaceInField = (val?: string): string | undefined => {
+        if (!val) return val;
+        const matches = val.match(regex);
+        if (!matches || matches.length === 0) return val;
+        totalReplaced += matches.length;
+        return val.replace(regex, () => replaceText);
+      };
+
+      const nextNodes = options.inNodes
+        ? nodes.map((n) => ({
+            ...n,
+            label: replaceInField(n.label) ?? n.label,
+            summary: replaceInField(n.summary) ?? n.summary,
+            fullContent: replaceInField(n.fullContent) ?? n.fullContent
+          }))
+        : nodes;
+
+      const nextEdges = options.inEdges
+        ? edges.map((e) => ({
+            ...e,
+            label: replaceInField(e.label) ?? e.label,
+            summary: replaceInField(e.summary) ?? e.summary,
+            fullContent: replaceInField(e.fullContent) ?? e.fullContent
+          }))
+        : edges;
+
+      if (totalReplaced > 0) {
+        saveHistory();
+        if (options.inNodes) setNodes(nextNodes);
+        if (options.inEdges) setEdges(nextEdges);
+        showToast(`${translations[appState.appLanguage].replacedSuccess} (${totalReplaced})`, 'success');
+      }
+      return totalReplaced;
+    },
+    [nodes, edges, saveHistory, appState.appLanguage, showToast]
   );
 
   const handleFitView = useCallback(() => {
@@ -918,7 +998,7 @@ const App: React.FC = () => {
       if (!target) return;
       saveHistory();
       const copy: GraphNodeData = {
-        ...JSON.parse(JSON.stringify(target)),
+        ...cloneNodeLight(target),
         id: crypto.randomUUID(),
         label: `${target.label} (Copy)`,
         position: [target.position[0] + 1.8, target.position[1], target.position[2] + 1.8]
@@ -1228,7 +1308,7 @@ const App: React.FC = () => {
           const selectedNodes = nodes.filter((n) => appState.selectedIds.includes(n.id));
           if (selectedNodes.length > 0) {
             const copies: GraphNodeData[] = selectedNodes.map((n) => ({
-              ...JSON.parse(JSON.stringify(n)),
+              ...cloneNodeLight(n),
               id: crypto.randomUUID(),
               label: `${n.label} (Copy)`,
               position: [n.position[0] + 1.8, n.position[1], n.position[2] + 1.8] as [number, number, number]
@@ -1333,11 +1413,14 @@ const App: React.FC = () => {
           type: file.type || 'image/png',
           content: dataUrl
         };
+        const safeUrl = isSafeImageSrc(dataUrl) ? dataUrl : '';
         const newNode: GraphNodeData = {
           id: crypto.randomUUID(),
           label: appState.appLanguage === 'fa' ? `تصویر ${nodes.length + 1}` : `Image ${nodes.length + 1}`,
           summary: fileName,
-          fullContent: `<div class="p-4"><img src="${dataUrl}" alt="${fileName}" class="max-w-full rounded-lg shadow" /></div>`,
+          fullContent: safeUrl
+            ? `<div class="p-4"><img src="${safeUrl}" alt="${escapeHtml(fileName)}" class="max-w-full rounded-lg shadow" /></div>`
+            : '',
           color: '#ec4899',
           size: 1,
           position: pos,
@@ -1589,7 +1672,9 @@ const App: React.FC = () => {
 
   const handleBackupAll = useCallback(() => {
     const updatedProjects = projects.map((p) =>
-      p.id === activeProjectId ? { ...p, nodes, edges, architectDefs, cameraBookmarks, updatedAt: Date.now() } : p
+      p.id === activeProjectId
+        ? { ...p, nodes, edges, architectDefs, cameraBookmarks, chatHistory: chatByItem, updatedAt: Date.now() }
+        : p
     );
     const payload = {
       version: 1,
@@ -1604,7 +1689,7 @@ const App: React.FC = () => {
     a.download = `graph-pro-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }, [projects, activeProjectId, nodes, edges, architectDefs, cameraBookmarks]);
+  }, [projects, activeProjectId, nodes, edges, architectDefs, cameraBookmarks, chatByItem]);
 
   const handleRestoreAll = useCallback(
     (file: File) => {
@@ -1622,7 +1707,8 @@ const App: React.FC = () => {
             nodes: Array.isArray(p.nodes) ? p.nodes : [],
             edges: Array.isArray(p.edges) ? p.edges : [],
             architectDefs: p.architectDefs || { nodeDefinition: '', edgeDefinition: '', projectGoals: '' },
-            cameraBookmarks: Array.isArray(p.cameraBookmarks) ? p.cameraBookmarks : []
+            cameraBookmarks: Array.isArray(p.cameraBookmarks) ? p.cameraBookmarks : [],
+            chatHistory: p.chatHistory && typeof p.chatHistory === 'object' ? p.chatHistory : {}
           }));
           const nextActive = restored.find((p) => p.id === parsed.activeProjectId) || restored[0];
           saveWorkspaceState(nextActive.id, restored).then((res) => {
@@ -1636,6 +1722,7 @@ const App: React.FC = () => {
           setEdges(nextActive.edges || []);
           setArchitectDefs(nextActive.architectDefs || { nodeDefinition: '', edgeDefinition: '', projectGoals: '' });
           setCameraBookmarks(nextActive.cameraBookmarks || []);
+          setChatByItem(nextActive.chatHistory || {});
           setHistory([]);
           setFuture([]);
           setActivePathHighlight(null);
@@ -1667,7 +1754,7 @@ const App: React.FC = () => {
         id: crypto.randomUUID(),
         label: title || `Note ${nodes.length + 1}`,
         summary: cleanSummary,
-        fullContent: `<div class="p-4 leading-relaxed">${content.replace(/\n/g, '<br/>')}</div>`,
+        fullContent: `<div class="p-4 leading-relaxed">${escapeHtml(content).replace(/\n/g, '<br/>')}</div>`,
         color: '#8b5cf6',
         size: 1,
         position,
@@ -1748,15 +1835,11 @@ const App: React.FC = () => {
         const isImage = file.type.startsWith('image/');
         let summaryText = file.type || 'File';
         let htmlBody = '';
-        if (isImage && dataUrl) {
-          htmlBody = `<div class="p-4"><img src="${dataUrl}" alt="${file.name.replace(/"/g, '')}" class="max-w-full rounded-lg shadow" /></div>`;
+        if (isImage && isSafeImageSrc(dataUrl)) {
+          htmlBody = `<div class="p-4"><img src="${dataUrl}" alt="${escapeHtml(file.name)}" class="max-w-full rounded-lg shadow" /></div>`;
         } else if (!isImage && file.size < 400_000) {
           const rawText = await readText(file);
-          const escaped = rawText
-            .slice(0, 6000)
-            .replace(/&/g, '&amp;')
-            .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
+          const escaped = escapeHtml(rawText.slice(0, 6000));
           summaryText = rawText.replace(/\s+/g, ' ').trim().slice(0, 140) || summaryText;
           htmlBody = `<pre class="p-4 bg-slate-50 rounded-lg text-xs overflow-x-auto whitespace-pre-wrap">${escaped}</pre>`;
         }
@@ -1971,8 +2054,12 @@ const App: React.FC = () => {
 
       const addedEdges: GraphEdgeData[] = (changes.newEdges || [])
         .map((e): GraphEdgeData | null => {
-          const fromNode = allNodesPool.find((n) => n.label.toLowerCase() === String(e.fromLabel || '').toLowerCase());
-          const toNode = allNodesPool.find((n) => n.label.toLowerCase() === String(e.toLabel || '').toLowerCase());
+          const fromNode =
+            (e.fromId ? allNodesPool.find((n) => n.id === e.fromId) : undefined) ||
+            allNodesPool.find((n) => n.label.toLowerCase() === String(e.fromLabel || '').toLowerCase());
+          const toNode =
+            (e.toId ? allNodesPool.find((n) => n.id === e.toId) : undefined) ||
+            allNodesPool.find((n) => n.label.toLowerCase() === String(e.toLabel || '').toLowerCase());
           if (fromNode && toNode && fromNode.id !== toNode.id) {
             return {
               id: crypto.randomUUID(),
@@ -2205,6 +2292,11 @@ const App: React.FC = () => {
         onImportParsedGraph={handleImportParsedGraph}
         showTagZones={showTagZones}
         setShowTagZones={setShowTagZones}
+        showEdgeLabels={showEdgeLabels}
+        setShowEdgeLabels={setShowEdgeLabels}
+        onFindReplace={handleFindReplace}
+        chatByItem={chatByItem}
+        onUpdateChatByItem={setChatByItem}
         canPasteStyle={Boolean(copiedStyle && appState.activeType === copiedStyle.type)}
         onCopyStyle={handleCopyStyle}
         onPasteStyle={handlePasteStyle}
@@ -2385,6 +2477,7 @@ const App: React.FC = () => {
                   parallelTotal={pMeta?.total ?? 1}
                   isDimmed={Boolean(activeHighlight && !activeHighlight.edges.has(edge.id))}
                   darkTheme={sceneTheme === 'dark'}
+                  showLabel={showEdgeLabels}
                   onClick={handleEdgeClick}
                   onDoubleClick={handleDoubleClick}
                   onContextMenu={(ev, id) => handleItemContextMenu(ev, id, 'edge')}

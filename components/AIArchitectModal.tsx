@@ -120,7 +120,9 @@ export const AIArchitectModal: React.FC<AIArchitectModalProps> = ({
     } else if (s.type === 'add_edge' && s.data) {
       onApplyChanges({ newEdges: [s.data] });
     } else if (s.type === 'modify_content' && s.data) {
-      const matchedNode = nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || '').toLowerCase());
+      const matchedNode =
+        (s.data.nodeId && nodes.find((n) => n.id === s.data.nodeId)) ||
+        nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || '').toLowerCase());
       if (matchedNode) {
         onApplyChanges({
           modifiedNodes: [{ id: matchedNode.id, nodeLabel: matchedNode.label, content: s.data.newFullContent || '' }]
@@ -130,8 +132,12 @@ export const AIArchitectModal: React.FC<AIArchitectModalProps> = ({
         return;
       }
     } else if (s.type === 'delete_item' && s.data) {
-      const matchedNode = nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || s.data.label || '').toLowerCase());
-      const matchedEdge = edges.find((e) => e.label.toLowerCase() === String(s.data.label || '').toLowerCase());
+      const matchedNode =
+        (s.data.nodeId && nodes.find((n) => n.id === s.data.nodeId)) ||
+        nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || s.data.label || '').toLowerCase());
+      const matchedEdge =
+        (s.data.edgeId && edges.find((e) => e.id === s.data.edgeId)) ||
+        edges.find((e) => e.label.toLowerCase() === String(s.data.label || '').toLowerCase());
       onApplyChanges({
         deleteNodeIds: matchedNode ? [matchedNode.id] : [],
         deleteEdgeIds: matchedEdge ? [matchedEdge.id] : []
@@ -151,13 +157,19 @@ export const AIArchitectModal: React.FC<AIArchitectModalProps> = ({
       if (s.type === 'add_node' && s.data) newNodes.push(s.data);
       else if (s.type === 'add_edge' && s.data) newEdges.push(s.data);
       else if (s.type === 'modify_content' && s.data) {
-        const matchedNode = nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || '').toLowerCase());
+        const matchedNode =
+          (s.data.nodeId && nodes.find((n) => n.id === s.data.nodeId)) ||
+          nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || '').toLowerCase());
         if (matchedNode) {
           modifiedNodes.push({ id: matchedNode.id, nodeLabel: matchedNode.label, content: s.data.newFullContent || '' });
         }
       } else if (s.type === 'delete_item' && s.data) {
-        const matchedNode = nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || s.data.label || '').toLowerCase());
-        const matchedEdge = edges.find((e) => e.label.toLowerCase() === String(s.data.label || '').toLowerCase());
+        const matchedNode =
+          (s.data.nodeId && nodes.find((n) => n.id === s.data.nodeId)) ||
+          nodes.find((n) => n.label.toLowerCase() === String(s.data.nodeLabel || s.data.label || '').toLowerCase());
+        const matchedEdge =
+          (s.data.edgeId && edges.find((e) => e.id === s.data.edgeId)) ||
+          edges.find((e) => e.label.toLowerCase() === String(s.data.label || '').toLowerCase());
         if (matchedNode) deleteNodeIds.push(matchedNode.id);
         if (matchedEdge) deleteEdgeIds.push(matchedEdge.id);
       }

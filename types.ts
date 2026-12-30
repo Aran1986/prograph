@@ -123,4 +123,5 @@ export interface ProjectWorkspace {
   edges: GraphEdgeData[];
   architectDefs: AIArchitectDefinitions;
   cameraBookmarks?: CameraBookmark[];
+  chatHistory?: Record<string, ChatMessage[]>;
 }

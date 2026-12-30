@@ -7,6 +7,7 @@ import { AttachedFile, Language, ChatMessage, GraphNodeData, GraphEdgeData } fro
 import { translations, getDir } from '../utils/translations';
 import { ChatWidget } from './ChatWidget';
 import { chatWithAI, generateImage } from '../services/ai';
+import { escapeHtml, isSafeImageSrc, sanitizeHtml } from '../utils/sanitizeHtml';
 
 interface PresentationModalProps {
   isOpen: boolean;
@@ -26,6 +27,8 @@ interface PresentationModalProps {
   onRemoveFile: (fileId: string, itemId: string) => void;
   onCreateNodeFromChat?: (title: string, content: string, parentItemId?: string | null) => void;
   onNotify: (message: string, type?: 'error' | 'success' | 'info') => void;
+  chatByItem: Record<string, ChatMessage[]>;
+  onUpdateChatByItem: React.Dispatch<React.SetStateAction<Record<string, ChatMessage[]>>>;
 }
 
 const AIImagePlaceholder: React.FC<{
@@ -122,10 +125,11 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
   onAddFile,
   onRemoveFile,
   onCreateNodeFromChat,
-  onNotify
+  onNotify,
+  chatByItem,
+  onUpdateChatByItem
 }) => {
   const [isChatOpen, setIsChatOpen] = useState(false);
-  const [chatByItem, setChatByItem] = useState<Record<string, ChatMessage[]>>({});
   const [isChatLoading, setIsChatLoading] = useState(false);
 
   const [isEditing, setIsEditing] = useState(false);
@@ -138,9 +142,10 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
   const messages = activeItemId ? chatByItem[activeItemId] || [] : [];
 
   useEffect(() => {
-    setLocalContent(content);
+    const clean = sanitizeHtml(content);
+    setLocalContent(clean);
     if (editorRef.current) {
-      editorRef.current.innerHTML = content;
+      editorRef.current.innerHTML = clean;
     }
   }, [content, isOpen]);
 
@@ -153,7 +158,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
   if (!isOpen) return null;
 
   const handleConfirmImage = (originalTag: string, base64: string) => {
-    if (!activeItemId) return;
+    if (!activeItemId || !isSafeImageSrc(base64)) return;
 
     const newFile: AttachedFile = {
       id: crypto.randomUUID(),
@@ -165,7 +170,8 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
     onAddFile(newFile, activeItemId);
 
     const imgTag = `<img src="${newFile.id}" class="ai-embedded-img" style="max-width:100%; height:auto; border-radius:8px; margin: 10px 0; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); display: block;" />`;
-    const newContent = localContent.replace(originalTag, imgTag);
+    const baseHtml = sanitizeHtml(localContent);
+    const newContent = sanitizeHtml(baseHtml.replace(originalTag, imgTag));
 
     setLocalContent(newContent);
     onSaveContent(newContent, activeItemId);
@@ -177,15 +183,24 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
 
   const handleGalleryImageUpload = (file: File) => {
     if (!activeItemId) return;
+    if (!/^image\/(png|jpeg|jpg|gif|webp|bmp)$/i.test(file.type)) {
+      onNotify(
+        uiLang === 'fa'
+          ? 'فقط فرمت‌های تصویری استاندارد (PNG، JPG، WebP، GIF، BMP) مجاز هستند.'
+          : 'Only standard image formats (PNG, JPG, WebP, GIF, BMP) are supported.',
+        'error'
+      );
+      return;
+    }
     const reader = new FileReader();
     reader.onload = (ev) => {
-      const dataUrl = ev.target?.result as string;
-      if (!dataUrl) return;
+      const dataUrl = String(ev.target?.result || '');
+      if (!dataUrl || !isSafeImageSrc(dataUrl)) return;
       onAddFile(
         {
           id: crypto.randomUUID(),
           name: file.name,
-          type: file.type || 'image/png',
+          type: file.type,
           content: dataUrl
         },
         activeItemId
@@ -202,11 +217,11 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
   const renderContent = () => {
     if (isLoading) return null;
 
-    let processedHTML = localContent;
+    let processedHTML = sanitizeHtml(localContent);
 
     if (files.length > 0) {
       files.forEach((file) => {
-        if (file.type.startsWith('image/')) {
+        if (file.type.startsWith('image/') && isSafeImageSrc(file.content)) {
           const placeholder = `"${file.id}"`;
           const replacement = `"${file.content}"`;
           processedHTML = processedHTML.replaceAll(placeholder, replacement);
@@ -230,7 +245,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
           />
         );
       }
-      return <div key={index} dangerouslySetInnerHTML={{ __html: part }} className="inline" />;
+      return <div key={index} dangerouslySetInnerHTML={{ __html: sanitizeHtml(part) }} className="inline" />;
     });
   };
 
@@ -241,13 +256,13 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
 
     const historySnapshot = chatByItem[activeItemId] || [];
     const newMessage: ChatMessage = { id: crypto.randomUUID(), role: 'user', text, timestamp: Date.now() };
-    setChatByItem((prev) => ({ ...prev, [activeItemId]: [...(prev[activeItemId] || []), newMessage] }));
+    onUpdateChatByItem((prev) => ({ ...prev, [activeItemId]: [...(prev[activeItemId] || []), newMessage] }));
     setIsChatLoading(true);
 
     try {
       const response = await chatWithAI(text, historySnapshot, activeItem, nodes, edges, uiLang);
       const reply: ChatMessage = { id: crypto.randomUUID(), role: 'assistant', text: response, timestamp: Date.now() };
-      setChatByItem((prev) => ({ ...prev, [activeItemId]: [...(prev[activeItemId] || []), reply] }));
+      onUpdateChatByItem((prev) => ({ ...prev, [activeItemId]: [...(prev[activeItemId] || []), reply] }));
     } catch (err: any) {
       onNotify(err?.message || 'Chat failed', 'error');
     } finally {
@@ -257,13 +272,9 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
 
   const handleAppendReply = (replyText: string) => {
     if (!activeItemId) return;
-    const escaped = replyText
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;')
-      .replace(/\n/g, '<br/>');
+    const escaped = escapeHtml(replyText).replace(/\n/g, '<br/>');
     const block = `<div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;"><p>${escaped}</p></div>`;
-    const updated = `${localContent || ''}${block}`;
+    const updated = sanitizeHtml(`${localContent || ''}${block}`);
     setLocalContent(updated);
     onSaveContent(updated, activeItemId);
     if (editorRef.current) {
@@ -276,7 +287,6 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
     const firstLine = replyText.split('\n').find((l) => l.trim().length > 0) || 'AI Note';
     const title = firstLine.replace(/^[#*\-\s]+/, '').slice(0, 42).trim() || 'AI Note';
     onCreateNodeFromChat?.(title, replyText, activeItemId);
-    onNotify(t.createdFromChat, 'success');
   };
 
   const handleSave = () => {
@@ -287,6 +297,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
           updatedHTML = updatedHTML.replaceAll(`"${file.content}"`, `"${file.id}"`);
         }
       });
+      updatedHTML = sanitizeHtml(updatedHTML);
       onSaveContent(updatedHTML, activeItemId || undefined);
       setLocalContent(updatedHTML);
       onNotify(uiLang === 'fa' ? 'تغییرات ذخیره شد.' : 'Changes saved.', 'success');
@@ -296,24 +307,29 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
 
   const handleToggleEdit = () => {
     if (!isEditing) {
-      let editableContent = localContent;
+      let editableContent = sanitizeHtml(localContent);
       files.forEach((file) => {
-        if (file.type.startsWith('image/')) {
+        if (file.type.startsWith('image/') && isSafeImageSrc(file.content)) {
           editableContent = editableContent.replaceAll(`"${file.id}"`, `"${file.content}"`);
         }
       });
+      const safeEditable = sanitizeHtml(editableContent);
 
       setTimeout(() => {
-        if (editorRef.current) editorRef.current.innerHTML = editableContent;
+        if (editorRef.current) editorRef.current.innerHTML = safeEditable;
       }, 0);
     } else {
-      setLocalContent(content);
+      setLocalContent(sanitizeHtml(content));
     }
     setIsEditing(!isEditing);
   };
 
   const handleDragStart = (e: React.DragEvent, file: AttachedFile) => {
-    const imgTag = `<img src="${file.content}" data-file-id="${file.id}" class="ai-embedded-img" style="max-width:100%; height:auto; border-radius:8px; margin: 10px 0; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); display: block;" />`;
+    if (!isSafeImageSrc(file.content)) {
+      e.preventDefault();
+      return;
+    }
+    const imgTag = `<img src="${escapeHtml(file.content)}" data-file-id="${escapeHtml(file.id)}" class="ai-embedded-img" style="max-width:100%; height:auto; border-radius:8px; margin: 10px 0; box-shadow: 0 4px 6px -1px rgb(0 0 0 / 0.1); display: block;" />`;
     e.dataTransfer.setData('text/html', imgTag);
     e.dataTransfer.effectAllowed = 'copy';
   };
@@ -350,7 +366,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
         }
       }
 
-      document.execCommand('insertHTML', false, html);
+      document.execCommand('insertHTML', false, sanitizeHtml(html));
     }
   };
 
@@ -482,7 +498,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
                     <input
                       ref={galleryUploadRef}
                       type="file"
-                      accept="image/*"
+                      accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
                       className="hidden"
                       onChange={(e) => {
                         if (e.target.files?.[0]) handleGalleryImageUpload(e.target.files[0]);
@@ -491,7 +507,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
                     />
                   </div>
 
-                  {files.filter((f) => f.type.startsWith('image/')).length === 0 ? (
+                  {files.filter((f) => f.type.startsWith('image/') && isSafeImageSrc(f.content)).length === 0 ? (
                     <div className="text-xs text-gray-400 italic text-center py-8 bg-gray-100 rounded border border-dashed px-3">
                       {t.noImages}
                       <br />
@@ -501,7 +517,7 @@ export const PresentationModal: React.FC<PresentationModalProps> = ({
                     <div className="space-y-3">
                       <div className="text-[10px] text-gray-400 uppercase tracking-wider font-bold">{t.dragDropHint}</div>
                       {files
-                        .filter((f) => f.type.startsWith('image/'))
+                        .filter((f) => f.type.startsWith('image/') && isSafeImageSrc(f.content))
                         .map((f) => (
                           <div
                             key={f.id}
